@@ -1,0 +1,248 @@
+---
+title: "Genetic_diversity_differentiaion"
+author: "Sergio Nigenda Morales"
+date: "2026-11-30"
+output: html_document
+---
+
+```{r setup, message=FALSE, warning=FALSE}
+library(ape)
+library(pegas)
+library(adegenet)
+library(hierfstat)
+library(ggplot2)
+```
+
+## Setting up your working directory
+
+No `setwd()` is needed in Binder. Keep this R Markdown file and the FASTA file together in the main folder of the GitHub repository.
+
+```{r working-directory}
+getwd()
+```
+
+## Loading data into R and looking at your sequences
+
+### 1. Load aligned FASTA file (11 sequences)
+
+```{r load-sequences}
+seqs <- read.dna("Mule_Deer_Forward_Final_Alignment.fasta", format = "fasta")
+
+# Check sequence names and order so your population vector matches them accurately
+print(rownames(seqs))
+
+# Define the 3 collecting sites (must be length 11, matching the exact order of sequences above)
+# We have the following sample distribution per site: 4 from Site1, 4 from Site2, 3 from Site3
+pops <- as.factor(c("Site1", "Site1", "Site2", "Site2",
+                    "Site2", "Site1", "Site3", "Site3",
+                    "Site3", "Site1", "Site2"))
+```
+
+### 2. View the entire aligned sequences as readable text
+
+```{r view-sequences}
+seq_strings <- apply(as.character(seqs), 1, paste, collapse = "")
+print(seq_strings)
+```
+
+## Calculating genetic diversity statistics
+
+### 3. Overall and per-site haplotype and nucleotide diversity (pegas)
+
+```{r genetic-diversity}
+overall_hd <- hap.div(seqs)
+overall_pi <- nuc.div(seqs, pairwise.deletion = TRUE)
+print(overall_hd)
+print(overall_pi)
+
+# To calculate the statics per site we firts have to subset the DNAbin matrix by row for each collecting site 
+seqs_by_pop <- lapply(levels(pops), function(s) seqs[pops == s, ])
+names(seqs_by_pop) <- levels(pops)
+
+# Here we calculate the genetic diversity statistics per site (i.e., hap.div() and nuc.div())
+pop_diversity <- data.frame(
+   Site = names(seqs_by_pop),
+   N = sapply(seqs_by_pop, nrow),
+   Hd = sapply(seqs_by_pop, hap.div),
+   Pi = sapply(seqs_by_pop, nuc.div, pairwise.deletion = TRUE)
+)
+ 
+#Printing Haplotipe diversity and nucleotide diversity per site
+print(pop_diversity)
+```
+
+### 4. Make table containing genetic diversity statistics per site
+
+The table contains the following genetic diversity statistics per site:
+
+- N - Number of aligned sequences per site
+- H - Number of distinct haplotypes found at that site
+- S - Number of polymorphic (segregating) nucleotide positions
+- Hd - Haplotype (gene) diversity (0 to 1)
+- Pi - Nucleotide diversity per site (average pairwise differences)
+
+```{r diversity-table}
+# Add the number of haplotypes (H) per site to your existing pop_diversity table
+pop_diversity$H <- sapply(seqs_by_pop, function(x) nrow(haplotype(x)))
+
+# Reorder columns to standard publication order: Site, N, H, Hd, Pi
+pop_diversity <- pop_diversity[, c("Site", "N", "H", "Hd", "Pi")]
+
+# Create the Overall / Total summary row using your existing overall_hd & overall_pi
+overall_row <- data.frame(
+  Site = "Total / Overall",
+  N    = nrow(seqs),
+  H    = nrow(haplotype(seqs)),
+  Hd   = overall_hd,
+  Pi   = overall_pi
+)
+
+# Combine per-site rows and the Overall row into one table
+pub_table <- rbind(pop_diversity, overall_row)
+
+# Round decimal values to standard publication precision
+pub_table$Hd <- round(pub_table$Hd, 3)
+pub_table$Pi <- round(pub_table$Pi, 4)
+
+# Print clean table without row names
+print(pub_table, row.names = FALSE)
+
+# Export to CSV for Word / Excel
+write.csv(pub_table, "Population_Genetic_Diversity_Table.csv", row.names = FALSE)
+```
+
+## Calculating genetic differentiation statistics
+
+### 5. Global and pairwise sequence-distance differentiation: AMOVA / Phi_ST (ape + pegas)
+
+```{r amova}
+dist_matrix <- dist.dna(seqs, model = "K80", pairwise.deletion = TRUE)
+
+# Global Analysis of Molecular Variance (AMOVA) across all 3 sites
+amova_global <- pegas::amova(dist_matrix ~ pops, nperm = 1000)
+sigma2 <- amova_global$varcomp$sigma2
+global_phi_st <- sigma2 / sum(sigma2)
+
+# Global Phi_ST gives the percentage of total genetic variation found among sites versus within sites
+# In the result below the first number is the global Phi_ST and the second the within site variation 
+# Phi_ST around 0: Free gene flow collecting sites share the same genetic pool.
+# Phi_ST > 0.15: Moderate to strong genetic differentiation among sites.
+# Phi_ST around 1: Complete isolation; sites share no haplotypes and are deeply diverged
+cat("Global Phi_ST:", global_phi_st, "\n")
+
+# Calculate Pairwise Phi_ST & p-values between each pair of the 3 sites
+sites <- levels(pops)
+pairwise_phi_st <- matrix(NA, nrow = 3, ncol = 3, dimnames = list(sites, sites))
+pairwise_pvals  <- matrix(NA, nrow = 3, ncol = 3, dimnames = list(sites, sites))
+
+for (i in 1:(length(sites) - 1)) {
+  for (j in (i + 1):length(sites)) {
+    sub_idx  <- pops %in% c(sites[i], sites[j])
+    sub_dist <- as.dist(as.matrix(dist_matrix)[sub_idx, sub_idx])
+    sub_pops <- droplevels(pops[sub_idx])
+    
+    sub_amova <- pegas::amova(sub_dist ~ sub_pops, nperm = 1000)
+    s2 <- sub_amova$varcomp$sigma2
+    
+    # Use s2[1] to extract only the among-site variance proportion (Phi_ST)
+    pairwise_phi_st[j, i] <- s2[1] / sum(s2)
+    pairwise_pvals[j, i]  <- sub_amova$varcomp$P.value[1]
+  }
+}
+
+print("Pairwise Phi_ST (lower triangle):")
+print(round(pairwise_phi_st, 4))
+print("Pairwise Phi_ST P-values (lower triangle):")
+print(round(pairwise_pvals, 4))
+```
+
+### 6. Plot heatmap of the Phi_ST pairwise values and their p-values
+
+```{r phi-st-heatmap, fig.width=7, fig.height=5.5}
+# Convert matrices into a long data frame for ggplot2
+phi_df <- as.data.frame(as.table(pairwise_phi_st))
+colnames(phi_df) <- c("Site1", "Site2", "PhiST")
+
+pval_df <- as.data.frame(as.table(pairwise_pvals))
+phi_df$Pval <- pval_df$Freq
+
+# Keep only the lower triangle (remove NA cells)
+phi_df <- phi_df[!is.na(phi_df$PhiST), ]
+
+# Optional: Set negative Phi_ST values to 0 (standard population genetics convention)
+phi_df$PhiST_clean <- pmax(0, phi_df$PhiST)
+
+# Create tile labels combining Phi_ST value and significance stars
+phi_df$Stars <- ifelse(phi_df$Pval < 0.01, "**",
+                       ifelse(phi_df$Pval < 0.05, "*", ""))
+phi_df$Label <- sprintf("%.3f%s", phi_df$PhiST_clean, phi_df$Stars)
+
+
+# Plot the heatmap
+ggplot(phi_df, aes(x = Site2, y = Site1, fill = PhiST_clean)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = Label), size = 5, fontface = "bold", color = "black") +
+  scale_fill_gradient(
+    low = "#F7FBFF",
+    high = "#08519C",
+    limits = c(0, 1),
+    name = expression(Pairwise~Phi[ST])
+  ) +
+  coord_fixed() +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = expression(Pairwise~Phi[ST]~Between~Collecting~Sites),
+    subtitle = "* p < 0.05, ** p < 0.01",
+    x = NULL,
+    y = NULL
+  ) +
+  theme(
+    panel.grid = element_blank(),
+    axis.text = element_text(face = "bold", color = "black"),
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5, size = 10)
+  )
+
+# REMEMBER TO SAVE THE HEATMAP FOR YOUR REPORT
+```
+
+### 7. Pairwise allele-frequency F_ST (adegenet + hierfstat)
+
+```{r pairwise-fst}
+gen <- DNAbin2genind(seqs)
+pop(gen) <- pops
+fst_matrix <- pairwise.WCfst(gen)
+print("Pairwise Weir & Cockerham F_ST:")
+print(round(fst_matrix, 4))
+```
+
+### 8. Prepare data for minimum-spanning haplotype network
+
+```{r haplotype-network, fig.width=8, fig.height=6}
+haps <- haplotype(seqs)
+net <- haploNet(haps)
+
+# Build frequency table of haplotypes per collecting site for pie charts
+ind_hap <- with(
+  utils::stack(setNames(attr(haps, "index"), rownames(haps))),
+  table(hap = ind, pop = pops[values])
+)
+
+# Plot the TCS / Minimum Spanning haplotype network colored by collecting site (pegas)
+site_colors <- c("#E69F00", "#56B4E9", "#009E73") # Colorblind-friendly palette for 3 sites
+plot(net,
+     size = attr(net, "freq"),      # Circle size proportional to haplotype frequency
+     pie = ind_hap,                 # Pie chart showing site proportions per haplotype
+     bg = site_colors,              # Colors for the 3 sites
+     scale.ratio = 1.5,             # Adjusts spacing between nodes (tweak if circles overlap)
+     cex = 0.8,                     # Label text size
+     show.mutation = 1)             # Adds tick marks on branches for mutational steps
+
+legend("topleft",
+       legend = colnames(ind_hap),
+       fill = site_colors,
+       bty = "n",
+       title = "Collecting Site")
+
+# REMEMBER TO SAVE THE HAPLOTYPE NETWORK FOR YOUR REPORT
+```
